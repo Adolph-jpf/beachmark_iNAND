@@ -99,6 +99,12 @@ if ($LASTEXITCODE -ne 0) {
     throw "paste_excel_to_ppt failed"
 }
 
+$pptAbs = (Resolve-Path $OutputPptPath).Path
+$pptItem = Get-Item $pptAbs
+if ($pptItem.LastWriteTime -lt $now.AddMinutes(-30)) {
+    throw "PPT output was not updated on disk: $pptAbs (LastWriteTime=$($pptItem.LastWriteTime))"
+}
+
 if (-not $SkipPublicOutputSync) {
     New-Item -ItemType Directory -Force -Path $PublicOutputDir | Out-Null
     Write-Host "Sync output folder to public path: $PublicOutputDir"

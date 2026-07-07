@@ -96,6 +96,27 @@ function Update-ReportWeekText($presentation, [string]$reportWeekLabel) {
     return $changed
 }
 
+function Save-PresentationVerified($presentation, [string]$outputPath, [datetime]$startedAt) {
+    $ppSaveAsOpenXMLPresentation = 24
+    $presentation.Save()
+    Start-Sleep -Milliseconds 800
+    $item = Get-Item $outputPath
+    if ($item.LastWriteTime -ge $startedAt.AddMinutes(-1)) {
+        return
+    }
+
+    Write-Warning "Save() did not update file timestamp; retrying SaveAs..."
+    if (Test-Path $outputPath) {
+        Remove-Item $outputPath -Force
+    }
+    $presentation.SaveAs($outputPath, $ppSaveAsOpenXMLPresentation)
+    Start-Sleep -Milliseconds 800
+    $item = Get-Item $outputPath
+    if ($item.LastWriteTime -lt $startedAt.AddMinutes(-1)) {
+        throw "PPT was not saved to disk: $outputPath"
+    }
+}
+
 function Remove-OldBenchShapes($slide, [double]$leftPt, [double]$topPt) {
     # mso shape type constants
     $msoPicture = 13
@@ -216,7 +237,8 @@ try {
     }
 
     $ppt = New-Object -ComObject PowerPoint.Application
-    $ppt.Visible = -1
+    try { $ppt.Visible = 0 } catch { $ppt.Visible = -1 }
+    $saveStartedAt = Get-Date
     $pres = $ppt.Presentations.Open($OutputPptPath, $false, $false, $false)
     if (-not [string]::IsNullOrWhiteSpace($ReportWeekLabel)) {
         $changedWeekText = Update-ReportWeekText $pres $ReportWeekLabel
@@ -295,7 +317,7 @@ try {
         Write-Host "Pasted: [$($o.Product)] -> slide $($o.Slide)"
     }
 
-    $pres.Save()
+    Save-PresentationVerified $pres $OutputPptPath $saveStartedAt
     Write-Host "Done, pasted $pasted table(s) to: $OutputPptPath"
 }
 finally {
