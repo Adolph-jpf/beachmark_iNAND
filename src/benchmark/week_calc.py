@@ -24,8 +24,6 @@ import pandas as pd
 from .data_loader import COL_WEEK, COL_FLAG, COL_STARTTIME, COL_ENDTIME
 
 _WEEK_RE = re.compile(r"^(\d{4})FW(\d{1,2})$", re.IGNORECASE)
-_QUARTER_RE = re.compile(r"^(\d{4})FQ([1-4])$", re.IGNORECASE)
-_MONTH_RE = re.compile(r"^(\d{4})M(\d{1,2})$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -47,25 +45,31 @@ def _norm_week(label: str) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def _norm_month(label: str) -> tuple[int, int] | None:
-    m = _MONTH_RE.match(label.strip())
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
-def _norm_quarter(label: str) -> tuple[int, int] | None:
-    m = _QUARTER_RE.match(label.strip())
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
 def _week_key(label: str) -> tuple[int, int]:
     n = _norm_week(label)
     return n if n is not None else (-1, -1)
 
 
+def _next_week_label(week: str) -> str | None:
+    """数据里还没有下一周行时，用上一周标签推下一周标签."""
+    parsed = _norm_week(week)
+    if parsed is None:
+        return None
+    year, week_no = parsed
+    if week_no >= 53:
+        return f"{year + 1}FW01"
+    return f"{year}FW{week_no + 1:02d}"
+
+
 def find_current_week(
     df: pd.DataFrame, today: date | datetime | None = None
 ) -> str:
-    """根据原始数据中的 STARTTIME/ENDTIME 找包含 today 的 W 行的 WEEK 标签."""
+    """根据原始数据中的 STARTTIME/ENDTIME 找包含 today 的 W 行的 WEEK 标签.
+
+    若 today 已经晚于数据中最后一周的 ENDTIME，但仍落在紧接着的 7 天里，
+    说明当前周的行还没导出。这时当前周取最后一周的下一周，报告周才是
+    数据里最后那一周。超过 7 天仍按最后一周回退，避免数据陈旧时连跳多周。
+    """
     if today is None:
         today = datetime.now()
     if isinstance(today, date) and not isinstance(today, datetime):
@@ -79,6 +83,17 @@ def find_current_week(
         return str(candidates[0])
 
     valid = w.dropna(subset=[COL_ENDTIME])
+    if not valid.empty:
+        latest = valid.sort_values(COL_ENDTIME).iloc[-1]
+        latest_end = pd.Timestamp(latest[COL_ENDTIME])
+        next_label = _next_week_label(str(latest[COL_WEEK]))
+        if (
+            next_label is not None
+            and today_ts > latest_end
+            and today_ts <= latest_end + pd.Timedelta(days=7)
+        ):
+            return next_label
+
     earlier = valid[valid[COL_ENDTIME] < today_ts]
     if not earlier.empty:
         latest = earlier.sort_values(COL_ENDTIME).iloc[-1]

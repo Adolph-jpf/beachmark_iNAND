@@ -17,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 import pandas as pd
 
+from .config import DEFAULT_DATA_PATH
+
 COL_PYDATE = "PYDATE"
 COL_WEEK = "WEEK"
 COL_STARTTIME = "STARTTIME"
@@ -37,6 +39,10 @@ COL_GOAL_IN = "GOAL_IN"
 COL_GOAL_NONE = "GOAL_NONE"
 COL_YIELD_TARGET = "YIELD_TARGET"
 COL_VOLUME_TARGET = "VOLUMN_TARGET"
+
+REQUIRED_COLUMNS = {COL_PYDATE, COL_WEEK, COL_STARTTIME, COL_ENDTIME, COL_FLAG, COL_FAMILY,
+                    COL_TECH, COL_DIEQTY, COL_MTECH, COL_DEVICE, COL_STEPID, COL_INQTY,
+                    COL_OUTQTY, COL_YIELD}
 
 NUMERIC_COLS = (
     COL_INQTY,
@@ -85,8 +91,6 @@ def _sniff_encoding(path: Path) -> str:
         return "utf-16"
     if head.startswith(b"\xfe\xff"):
         return "utf-16"
-    if head.startswith(b"\xef\xbb\xbf"):
-        return "utf-8-sig"
     return "utf-8-sig"
 
 
@@ -100,27 +104,13 @@ def resolve_data_source(path: str | Path) -> Path:
     * 入参无后缀时, 依次尝试 ``.csv`` -> ``.txt`` -> 原路径。
     """
     p = Path(path)
-    suffix = p.suffix.lower()
-
-    if suffix in {".txt", ".csv"}:
-        csv_path = p.with_suffix(".csv")
-        txt_path = p.with_suffix(".txt")
-        if csv_path.exists():
-            return csv_path
-        if txt_path.exists():
-            return txt_path
-        if p.exists():
+    if p == Path(DEFAULT_DATA_PATH):
+        if p.is_file():
             return p
-        raise FileNotFoundError(f"原始数据文件不存在: {p}")
-
-    csv_path = p.with_suffix(".csv")
-    txt_path = p.with_suffix(".txt")
-    if csv_path.exists():
-        return csv_path
-    if txt_path.exists():
-        return txt_path
-    if p.exists():
-        return p
+        raise FileNotFoundError(f"请先将 Spotfire 导出保存至 {p}")
+    for candidate in (p.with_suffix(".csv"), p.with_suffix(".txt"), p):
+        if candidate.is_file():
+            return candidate
     raise FileNotFoundError(f"原始数据文件不存在: {p}")
 
 

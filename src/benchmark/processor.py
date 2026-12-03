@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable
 
 import pandas as pd
 
@@ -18,7 +17,6 @@ from .data_loader import (
     COL_STEPID,
     COL_TECH,
     COL_WEEK,
-    COL_YIELD,
     COL_GOAL_AFTER,
     COL_GOAL_BEFORE,
     COL_GOAL_IN,
@@ -26,7 +24,7 @@ from .data_loader import (
     COL_YIELD_TARGET,
 )
 from .goal_loader import GoalTable
-from .rule_loader import FamilyFilter, ProductRule, RuleSet
+from .rule_loader import ProductRule, RuleSet
 from .week_calc import PeriodSelection
 
 VOLUME_THRESHOLD_K = 1.0  # 单位 K, 1K = 1000 颗
@@ -157,20 +155,6 @@ def _pick_goals(group: pd.DataFrame) -> tuple[float | None, float | None]:
     if COL_YIELD_TARGET in group.columns:
         s_goal = first_valid_mode(group[COL_YIELD_TARGET])
     return goal, s_goal
-
-
-def _row_key(filter_: FamilyFilter, df_row: pd.Series) -> tuple:
-    """决定行级聚合的 key。
-
-    默认按 family + dieqty + tech + stepid 分组；若 filter 指定 device 列表，
-    则把 device 也作为 key 的一部分(避免不同 device 混在一起)。"""
-    base = (
-        df_row[COL_FAMILY],
-        df_row[COL_TECH],
-        str(df_row[COL_DIEQTY]),
-        str(df_row[COL_STEPID]),
-    )
-    return base
 
 
 def _select_period_data(

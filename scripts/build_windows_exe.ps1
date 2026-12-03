@@ -12,8 +12,12 @@ uv run pyinstaller `
     --onefile `
     --windowed `
     --name $Name `
-    --add-data "scripts;scripts" `
+    --paths src `
+    --add-data "scripts/paste_excel_to_ppt.ps1;scripts" `
+    --add-data "scripts/sync_weekly_report.ps1;scripts" `
     main.py
+
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
 
 $exe = Join-Path "dist" ($Name + ".exe")
 if (-not (Test-Path $exe)) {

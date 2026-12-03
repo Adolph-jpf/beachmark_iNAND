@@ -1,7 +1,7 @@
 param(
     [string]$TaskName = "INAND Benchmark Tuesday Online",
     [string]$ProjectDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
-    [string]$DataPath = "\\cvpfilip03\SDSS_MFG_Data\ENG_Data\Tempfile\ADolph\Spotfire_file\PN_TEST_STEPID_YIELD.csv"
+    [string]$DataPath
 )
 
 Set-StrictMode -Version Latest
@@ -16,9 +16,9 @@ $args = @(
     "-NoProfile",
     "-ExecutionPolicy", "Bypass",
     "-File", "`"$runner`"",
-    "-ProjectDir", "`"$ProjectDir`"",
-    "-DataPath", "`"$DataPath`""
+    "-ProjectDir", "`"$ProjectDir`""
 ) -join " "
+if ($DataPath) { $args += " -DataPath `"$DataPath`"" }
 
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $args -WorkingDirectory $ProjectDir
 
@@ -53,5 +53,5 @@ Register-ScheduledTask `
 
 Write-Host "Registered scheduled task: $TaskName"
 Write-Host "ProjectDir: $ProjectDir"
-Write-Host "DataPath  : $DataPath"
+if ($DataPath) { Write-Host "DataPath  : $DataPath" }
 Write-Host "Log path  : $env:LOCALAPPDATA\INANDBenchmark\scheduled_run.log"

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -15,8 +16,15 @@ if str(_SRC) not in sys.path:
 
 
 def main() -> int:
-    if "--gui" in sys.argv:
-        sys.argv.remove("--gui")
+    frozen = getattr(sys, "frozen", False)
+    if "--gui" in sys.argv or (frozen and len(sys.argv) == 1):
+        if "--gui" in sys.argv:
+            sys.argv.remove("--gui")
+        if frozen and not Path("Rule_list.xlsx").is_file():
+            directory = Path(sys.executable).parent
+            if directory.name.lower() == "dist" and not (directory / "Rule_list.xlsx").is_file():
+                directory = directory.parent
+            os.chdir(directory)
         from benchmark.gui import main as gui_main
 
         return gui_main()

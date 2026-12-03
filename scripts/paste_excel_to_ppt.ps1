@@ -10,6 +10,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 function ConvertTo-NormalizedName([string]$s) {
     if ($null -eq $s) { return "" }
@@ -96,24 +97,20 @@ function Update-ReportWeekText($presentation, [string]$reportWeekLabel) {
     return $changed
 }
 
-function Save-PresentationVerified($presentation, [string]$outputPath, [datetime]$startedAt) {
-    $ppSaveAsOpenXMLPresentation = 24
-    $presentation.Save()
-    Start-Sleep -Milliseconds 800
-    $item = Get-Item $outputPath
-    if ($item.LastWriteTime -ge $startedAt.AddMinutes(-1)) {
-        return
-    }
-
-    Write-Warning "Save() did not update file timestamp; retrying SaveAs..."
-    if (Test-Path $outputPath) {
-        Remove-Item $outputPath -Force
-    }
-    $presentation.SaveAs($outputPath, $ppSaveAsOpenXMLPresentation)
-    Start-Sleep -Milliseconds 800
-    $item = Get-Item $outputPath
-    if ($item.LastWriteTime -lt $startedAt.AddMinutes(-1)) {
-        throw "PPT was not saved to disk: $outputPath"
+function Save-PresentationVerified($presentation, [string]$outputPath) {
+    $dir = Split-Path -Parent $outputPath
+    $tmp = Join-Path $dir ("~tmp_bench_{0}.pptx" -f [guid]::NewGuid().ToString("N"))
+    try {
+        $presentation.SaveAs($tmp, 24)  # ppSaveAsOpenXMLPresentation
+        $presentation.Close()
+        if ((Get-Item -LiteralPath $tmp).Length -eq 0) { throw "Empty presentation: $tmp" }
+        if ([IO.File]::Exists($outputPath)) {
+            [IO.File]::Replace($tmp, $outputPath, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $outputPath)
+        }
+    } finally {
+        [IO.File]::Delete($tmp)
     }
 }
 
@@ -167,7 +164,7 @@ function Remove-OldBenchShapes($slide, [double]$leftPt, [double]$topPt) {
 }
 
 if ([string]::IsNullOrWhiteSpace($ReportPath)) {
-    $latest = Get-ChildItem -Path "output" -Filter "INAND_weekly_benchmark*.xlsx" |
+    $latest = Get-ChildItem -Path "output" -File -Recurse -Filter "INAND_weekly_benchmark*.xlsx" |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
     if ($null -eq $latest) {
@@ -176,24 +173,15 @@ if ([string]::IsNullOrWhiteSpace($ReportPath)) {
     $ReportPath = $latest.FullName
 }
 
-$RulePath = (Resolve-Path $RulePath).Path
-$ReportPath = (Resolve-Path $ReportPath).Path
-$PptPath = (Resolve-Path $PptPath).Path
+$RulePath = (Resolve-Path -LiteralPath $RulePath).Path
+$ReportPath = (Resolve-Path -LiteralPath $ReportPath).Path
+$PptPath = (Resolve-Path -LiteralPath $PptPath).Path
 if ([string]::IsNullOrWhiteSpace($OutputPptPath)) {
     $OutputPptPath = $PptPath
 }
 else {
-    $outParent = Split-Path -Parent $OutputPptPath
-    if (-not [string]::IsNullOrWhiteSpace($outParent)) {
-        New-Item -ItemType Directory -Force -Path $outParent | Out-Null
-    }
-    if ((Test-Path $OutputPptPath) -and ((Resolve-Path $OutputPptPath).Path -ne $PptPath)) {
-        Remove-Item $OutputPptPath -Force
-    }
-    if ((-not (Test-Path $OutputPptPath)) -or ((Resolve-Path $OutputPptPath).Path -ne $PptPath)) {
-        Copy-Item -Path $PptPath -Destination $OutputPptPath -Force
-    }
-    $OutputPptPath = (Resolve-Path $OutputPptPath).Path
+    $OutputPptPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPptPath)
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $OutputPptPath)) | Out-Null
 }
 
 Write-Host "Rule  : $RulePath"
@@ -213,7 +201,7 @@ try {
     $excel.DisplayAlerts = $false
     $excel.ScreenUpdating = $false
 
-    $ruleWb = $excel.Workbooks.Open($RulePath)
+    $ruleWb = $excel.Workbooks.Open($RulePath, 0, $true)
     $orderWs = $ruleWb.Worksheets.Item("Sheet1")
     $lastRow = $orderWs.Cells($orderWs.Rows.Count, 1).End(-4162).Row  # xlUp
 
@@ -230,7 +218,7 @@ try {
     $ruleWb.Close($false)
     $ruleWb = $null
 
-    $reportWb = $excel.Workbooks.Open($ReportPath)
+    $reportWb = $excel.Workbooks.Open($ReportPath, 0, $true)
     $sheetMap = @{}
     foreach ($ws in $reportWb.Worksheets) {
         $sheetMap[(ConvertTo-NormalizedName $ws.Name)] = $ws
@@ -238,8 +226,7 @@ try {
 
     $ppt = New-Object -ComObject PowerPoint.Application
     try { $ppt.Visible = 0 } catch { $ppt.Visible = -1 }
-    $saveStartedAt = Get-Date
-    $pres = $ppt.Presentations.Open($OutputPptPath, $false, $false, $false)
+    $pres = $ppt.Presentations.Open($PptPath, $true, $false, $false)
     if (-not [string]::IsNullOrWhiteSpace($ReportWeekLabel)) {
         $changedWeekText = Update-ReportWeekText $pres $ReportWeekLabel
         Write-Host "Updated report week text to $ReportWeekLabel ($changedWeekText shape/text range update(s))"
@@ -317,12 +304,16 @@ try {
         Write-Host "Pasted: [$($o.Product)] -> slide $($o.Slide)"
     }
 
-    Save-PresentationVerified $pres $OutputPptPath $saveStartedAt
+    Save-PresentationVerified $pres $OutputPptPath
+    $pres = $null
     Write-Host "Done, pasted $pasted table(s) to: $OutputPptPath"
 }
 finally {
-    if ($null -ne $pres) { $pres.Close() }
-    if ($null -ne $ppt) { $ppt.Quit() }
+    if ($null -ne $pres) {
+        try { $pres.Close() } catch {}
+        $pres = $null
+    }
+    if ($null -ne $ppt -and $ppt.Presentations.Count -eq 0) { $ppt.Quit() }
 
     if ($null -ne $reportWb) { $reportWb.Close($false) }
     if ($null -ne $ruleWb) { $ruleWb.Close($false) }

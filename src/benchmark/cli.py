@@ -11,15 +11,13 @@ from pathlib import Path
 from .config import (
     DEFAULT_DATA_PATH,
     DEFAULT_OUTPUT_PATH,
+    DEFAULT_PPT_PATH,
+    DEFAULT_PUBLIC_OUTPUT_DIR,
     DEFAULT_RULE_PATH,
     DEFAULT_SRC_GOALS_PATH,
 )
-from .data_loader import load_yield_data, resolve_data_source, validate_yield
-from .excel_writer import write_excel
-from .goal_loader import GoalTable, load_goal_table
-from .processor import build_all_reports
-from .rule_loader import load_rules
-from .week_calc import select_periods
+from .data_loader import resolve_data_source
+from .report import WeeklyOutput, optional_goals, read_report_data, run
 
 
 def _setup_logging(verbose: bool, log_file: Path | None = None) -> None:
@@ -34,124 +32,22 @@ def _setup_logging(verbose: bool, log_file: Path | None = None) -> None:
     )
 
 
-def run(
-    *,
-    data_path: Path,
-    rule_path: Path,
-    output_path: Path,
-    src_goals_path: Path | None = None,
-    today: datetime | None = None,
-    weeks_count: int = 9,
-    log_file: Path | None = None,
-) -> dict:
-    """主流程, 返回元数据字典 (供 GUI 显示).
-
-    Raises:
-        ValueError: 数据/规则非法。
-        FileNotFoundError: 输入文件缺失。
-    """
-    log = logging.getLogger("benchmark")
-    resolved_data_path = resolve_data_source(data_path)
-    if resolved_data_path != data_path:
-        log.info("Loading raw data: %s (auto-selected from %s)", resolved_data_path, data_path)
-    else:
-        log.info("Loading raw data: %s", resolved_data_path)
-    df = load_yield_data(resolved_data_path)
-    log.info("Loaded %d rows, columns: %d", len(df), len(df.columns))
-
-    df_validated = validate_yield(df)
-    bad = (~df_validated["YIELD_OK"]).sum()
-    if bad:
-        log.warning("LT_YIELD 与 LT_OUTQTY/LT_INQTY 校验失败 %d 行 (容差 1e-3)", int(bad))
-    else:
-        log.info("LT_YIELD 校验通过 (容差 1e-3)")
-
-    log.info("Loading rules: %s", rule_path)
-    rules = load_rules(rule_path)
-    log.info("Loaded %d product rule(s)", len(rules.products))
-
-    goals: GoalTable | None = None
-    if src_goals_path is not None:
-        log.info("Loading SRC goal table: %s", src_goals_path)
-        goals = load_goal_table(src_goals_path)
-        log.info(
-            "Loaded SRC tables: %s",
-            ", ".join(sorted(goals.known_tables())) or "<none>",
-        )
-    else:
-        log.info("未提供 --src-goals, 使用原始数据列里的 Goal/S-Goal")
-
-    today_str = today.strftime("%Y-%m-%d") if isinstance(today, datetime) else "now"
-    log.info("Selecting fiscal periods (today=%s)", today_str)
-    periods = select_periods(df, today, weeks_count=weeks_count)
-    weeks_disp = (
-        f"{periods.weeks_window[0]}..{periods.weeks_window[-1]} "
-        f"({len(periods.weeks_window)} weeks)"
-        if periods.weeks_window
-        else "<none>"
-    )
-    log.info(
-        "推算结果: 基准日期=%s -> 当前周=%s, 上一周=%s, 9周窗口=%s, 上一月=%s, 上一季=%s",
-        today_str,
-        periods.current_week,
-        periods.prev_week,
-        weeks_disp,
-        periods.month,
-        periods.quarter,
-    )
-
-    reports = build_all_reports(df, rules, periods, goals=goals)
-    log.info("Built %d product reports", len(reports))
-    total_missing = 0
-    for r in reports:
-        miss = sum(1 for row in r.rows if row.goal_missing)
-        total_missing += miss
-        log.info("  - %-22s rows=%-3d missing_goal=%d", r.name, len(r.rows), miss)
-        for row in r.rows:
-            if row.goal_missing:
-                log.warning(
-                    "    [missing goal] %s | families=%s | step=%s | mtech=%s | %sD",
-                    r.name,
-                    "/".join(row.families) or "<none>",
-                    row.step_code,
-                    row.mtech or "<none>",
-                    row.dieqty,
-                )
-    if goals is not None:
-        log.info(
-            "共 %d 行的 Goal/S-Goal 在 SRC 中未找到 (yield 单元格用绿底黄字标识)",
-            total_missing,
-        )
-
-    out = write_excel(reports, output_path)
-    log.info("Saved Excel: %s", out)
-
-    return {
-        "data": str(resolved_data_path),
-        "data_requested": str(data_path),
-        "rules": str(rule_path),
-        "src_goals": str(src_goals_path) if src_goals_path else None,
-        "output": str(out),
-        "output_actual": str(out),  # 真正写入的路径 (锁占用时可能加了时间戳)
-        "rows": len(df),
-        "yield_validation_failures": int(bad),
-        "missing_goal_rows": total_missing,
-        "products": [(r.name, len(r.rows)) for r in reports],
-        "periods": {
-            "current_week": periods.current_week,
-            "prev_week": periods.prev_week,
-            "month": periods.month,
-            "quarter": periods.quarter,
-            "weeks_window": list(periods.weeks_window),
-        },
-    }
-
-
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="benchmark",
         description="Spotfire 原始数据 -> INAND weekly benchmark Excel",
     )
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--weekly", action="store_true", help="生成本周 Excel、PPT 并同步到公共盘")
+    mode.add_argument("--check", action="store_true", help="只核对共享导出和报告财周")
+    p.add_argument("--ppt-template", type=Path, default=Path(DEFAULT_PPT_PATH))
+    p.add_argument("--output-ppt", type=Path)
+    p.add_argument("--public-dir", type=Path, default=Path(DEFAULT_PUBLIC_OUTPUT_DIR))
+    p.add_argument("--skip-sync", action="store_true", help="仅生成本地报告")
+    p.add_argument("--max-age-hours", type=float, help="显式限制文件修改时间；手动重跑默认按财周判断")
+    p.add_argument("--min-rows", type=int, default=100)
+    p.add_argument("--left-inch", type=float, default=0.2)
+    p.add_argument("--top-inch", type=float, default=1.5)
     p.add_argument(
         "--data",
         default=DEFAULT_DATA_PATH,
@@ -165,7 +61,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--output",
-        default=DEFAULT_OUTPUT_PATH,
+        type=Path,
         help="输出 Excel 路径",
     )
     p.add_argument(
@@ -186,21 +82,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     log_file = Path(args.log_file) if args.log_file else None
     _setup_logging(args.verbose, log_file)
-    src_goals_path: Path | None = None
-    if args.src_goals:
-        candidate = Path(args.src_goals)
-        if candidate.exists():
-            src_goals_path = candidate
-        else:
-            logging.getLogger("benchmark").warning(
-                "SRC goal 文件 %s 不存在; fallback 用原始数据中的 Goal", candidate
-            )
     try:
+        if args.check:
+            source = resolve_data_source(args.data)
+            df, periods = read_report_data(
+                source, today, args.weeks, check_weekly=True,
+                min_rows=args.min_rows, max_age_hours=args.max_age_hours,
+            )
+            logging.getLogger("benchmark").info("导出校验通过: %s | %d 行 | 报告周 %s", source, len(df), periods.prev_week)
+            return 0
+        weekly = WeeklyOutput(
+            template=args.ppt_template, output=args.output_ppt,
+            public_dir=None if args.skip_sync else args.public_dir, left=args.left_inch, top=args.top_inch,
+        ) if args.weekly else None
         run(
+            weekly=weekly, min_rows=args.min_rows, max_age_hours=args.max_age_hours,
             data_path=Path(args.data),
             rule_path=Path(args.rules),
-            output_path=Path(args.output),
-            src_goals_path=src_goals_path,
+            output_path=args.output or (None if args.weekly else Path(DEFAULT_OUTPUT_PATH)),
+            src_goals_path=optional_goals(args.src_goals),
             today=today,
             weeks_count=args.weeks,
             log_file=log_file,

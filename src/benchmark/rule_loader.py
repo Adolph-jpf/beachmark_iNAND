@@ -34,18 +34,6 @@ class FamilyFilter:
     devices: tuple[str, ...]
     stepids: tuple[str, ...]
 
-    def matches_dieqty(self, value: str) -> bool:
-        return not self.dieqty or value.strip() in self.dieqty
-
-    def matches_mtech(self, value: str) -> bool:
-        return not self.mtech or value.strip() in self.mtech
-
-    def matches_device(self, value: str) -> bool:
-        return not self.devices or value.strip() in self.devices
-
-    def matches_stepid(self, value: str) -> bool:
-        return not self.stepids or value.strip() in self.stepids
-
 
 @dataclass(frozen=True)
 class ProductRule:

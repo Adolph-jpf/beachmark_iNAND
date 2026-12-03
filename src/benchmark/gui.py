@@ -9,12 +9,12 @@
 from __future__ import annotations
 
 import logging
-import re
 import subprocess
 import sys
 import traceback
 from datetime import date, datetime
 from pathlib import Path
+from functools import partial
 from typing import Callable
 
 from PyQt6.QtCore import QObject, QThread, Qt, pyqtSignal
@@ -40,24 +40,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .cli import run as cli_run
+from .report import WeeklyOutput, optional_goals, run as build_report, update_ppt
 from .config import (
     DEFAULT_DATA_PATH,
     DEFAULT_OUTPUT_PATH,
     DEFAULT_PPT_PATH,
-    DEFAULT_PUBLIC_OUTPUT_DIR,
     DEFAULT_RULE_PATH,
     DEFAULT_SRC_GOALS_PATH,
 )
-from .data_loader import resolve_data_source
 
 logger = logging.getLogger("benchmark.gui")
-
-
-def _resource_path(relative: str) -> Path:
-    """返回开发态/打包态都可用的资源路径."""
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
-    return base / relative
 
 
 class _LogStream(logging.Handler, QObject):
@@ -103,6 +95,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(self._build_text_icon("INAND\nBenchmark"))
         self.resize(1080, 780)
 
+        self._output_directory: Path | None = None
         self._thread: QThread | None = None
         self._worker: _TaskWorker | None = None
 
@@ -136,7 +129,7 @@ class MainWindow(QMainWindow):
         tbox = QVBoxLayout()
         title = QLabel("INAND Benchmark Studio")
         title.setObjectName("mainTitle")
-        sub = QLabel("Excel 生成与 PPT 更新分离操作")
+        sub = QLabel("更新共享 CSV 后，生成并同步本周 Excel 和 PPT。")
         sub.setObjectName("subtitle")
         tbox.addWidget(title)
         tbox.addWidget(sub)
@@ -253,9 +246,9 @@ class MainWindow(QMainWindow):
 
         btns = QHBoxLayout()
         self.run_ppt_btn = QPushButton("更新 PPT")
-        self.run_ppt_btn.setObjectName("primaryBtn")
         self.run_ppt_btn.clicked.connect(self.on_run_ppt)
-        self.run_all_btn = QPushButton("一键 Excel + PPT")
+        self.run_all_btn = QPushButton("生成并同步本周报告")
+        self.run_all_btn.setObjectName("primaryBtn")
         self.run_all_btn.clicked.connect(self.on_run_all)
         btns.addWidget(self.run_ppt_btn)
         btns.addWidget(self.run_all_btn)
@@ -400,194 +393,52 @@ class MainWindow(QMainWindow):
         self._worker.failed.connect(self._on_task_failed)
         self._worker.finished.connect(self._thread.quit)
         self._worker.failed.connect(self._thread.quit)
+        self._thread.finished.connect(self._worker.deleteLater)
         self._thread.finished.connect(self._thread.deleteLater)
+        self._thread.finished.connect(self._on_thread_finished)
         self._thread.start()
 
-    def _collect_excel_params(self) -> tuple[Path, Path, Path, Path | None, datetime | None, int]:
-        requested_data = Path(self.data_edit.text().strip())
-        rule_path = Path(self.rule_edit.text().strip())
-        output_path = Path(self.output_edit.text().strip())
+    def _on_thread_finished(self) -> None:
+        self._thread = None
+        self._worker = None
+        self._set_busy(False)
 
-        data_path = resolve_data_source(requested_data)
-        if data_path != requested_data:
-            logger.info("原始数据自动优先选择: %s (from %s)", data_path, requested_data)
-        if not rule_path.exists():
-            raise FileNotFoundError(f"找不到规则文件: {rule_path}")
-
-        src_text = self.src_edit.text().strip()
-        src_path: Path | None = Path(src_text) if src_text else None
-        if src_path is not None and not src_path.exists():
-            logger.warning("SRC 文件 %s 不存在，回退到原始数据目标", src_path)
-            src_path = None
-
-        today = None if self.use_today_cb.isChecked() else datetime(
-            self.date_edit.date().year(),
-            self.date_edit.date().month(),
-            self.date_edit.date().day(),
+    def _excel_params(self) -> dict:
+        src = self.src_edit.text().strip()
+        today = None if self.use_today_cb.isChecked() else datetime.combine(
+            self.date_edit.date().toPyDate(), datetime.min.time()
         )
-        return data_path, rule_path, output_path, src_path, today, self.weeks_spin.value()
+        return dict(
+            data_path=Path(self.data_edit.text().strip()), rule_path=Path(self.rule_edit.text().strip()),
+            output_path=Path(self.output_edit.text().strip()), src_goals_path=optional_goals(src),
+            today=today, weeks_count=self.weeks_spin.value(),
+        )
 
     def on_run_excel(self) -> None:
-        try:
-            data_path, rule_path, output_path, src_path, today, weeks = self._collect_excel_params()
-        except Exception as exc:
-            self._error(str(exc))
-            return
-
-        def runner() -> dict:
-            meta = cli_run(
-                data_path=data_path,
-                rule_path=rule_path,
-                output_path=output_path,
-                src_goals_path=src_path,
-                today=today,
-                weeks_count=weeks,
-                log_file=Path("logs/gui.log"),
-            )
-            return meta
-
-        self._run_task("excel", runner)
+        self._run_task("excel", partial(build_report, **self._excel_params()))
 
     def on_run_ppt(self) -> None:
-        report_path = Path(self.report_edit.text().strip())
-        ppt_path = Path(self.ppt_edit.text().strip())
-        rule_path = Path(self.rule_for_ppt_edit.text().strip())
-        if not report_path.exists():
-            self._error(f"找不到 Excel 文件: {report_path}")
-            return
-        if not ppt_path.exists():
-            self._error(f"找不到 PPT 文件: {ppt_path}")
-            return
-        if not rule_path.exists():
-            self._error(f"找不到规则文件: {rule_path}")
-            return
-        left = self.left_spin.value()
-        top = self.top_spin.value()
+        excel = Path(self.report_edit.text().strip())
+        template = Path(self.ppt_edit.text().strip())
+        rules = Path(self.rule_for_ppt_edit.text().strip())
+        left, top = self.left_spin.value(), self.top_spin.value()
 
         def runner() -> dict:
-            script = _resource_path("scripts/paste_excel_to_ppt.ps1")
-            cmd = [
-                "powershell",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script),
-                "-RulePath",
-                str(rule_path),
-                "-ReportPath",
-                str(report_path),
-                "-PptPath",
-                str(ppt_path),
-                "-LeftInch",
-                str(left),
-                "-TopInch",
-                str(top),
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.cwd()))
-            out_lines = [x for x in (proc.stdout or "").splitlines() if x.strip()]
-            err_lines = [x for x in (proc.stderr or "").splitlines() if x.strip()]
-            for line in out_lines:
-                logger.info(line)
-            for line in err_lines:
-                logger.warning(line)
-            if proc.returncode != 0:
-                raise RuntimeError("PPT 更新失败，请看日志")
-            return {"ppt": str(ppt_path), "excel": str(report_path)}
+            update_ppt(excel, rules, template, left, top)
+            return {"ppt": str(template), "excel": str(excel)}
 
         self._run_task("ppt", runner)
 
     def on_run_all(self) -> None:
-        try:
-            data_path, rule_path, output_path, src_path, today, weeks = self._collect_excel_params()
-        except Exception as exc:
-            self._error(str(exc))
-            return
-        ppt_path = Path(self.ppt_edit.text().strip())
-        rule_for_ppt = Path(self.rule_for_ppt_edit.text().strip())
-        left = self.left_spin.value()
-        top = self.top_spin.value()
-
-        def runner() -> dict:
-            meta = cli_run(
-                data_path=data_path,
-                rule_path=rule_path,
-                output_path=output_path,
-                src_goals_path=src_path,
-                today=today,
-                weeks_count=weeks,
-                log_file=Path("logs/gui.log"),
-            )
-            excel_path = str(meta.get("output") or meta.get("output_actual") or output_path)
-            logger.info("Excel generated: %s", excel_path)
-            prev_week = str((meta.get("periods") or {}).get("prev_week") or "")
-            match = re.search(r"(\d{4})FW(\d{1,2})", prev_week)
-            output_ppt_path = ppt_path
-            report_week_label = ""
-            if match:
-                year, week = match.group(1), int(match.group(2))
-                output_ppt_path = Path("output") / f"SDSS INAND YIELD WW{week:02d}_{year}_benchmark.pptx"
-                report_week_label = f"W{week:02d}'{year[-2:]}"
-            script = _resource_path("scripts/paste_excel_to_ppt.ps1")
-            cmd = [
-                "powershell",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script),
-                "-RulePath",
-                str(rule_for_ppt),
-                "-ReportPath",
-                excel_path,
-                "-PptPath",
-                str(ppt_path),
-                "-OutputPptPath",
-                str(output_ppt_path),
-                "-ReportWeekLabel",
-                report_week_label,
-                "-LeftInch",
-                str(left),
-                "-TopInch",
-                str(top),
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(Path.cwd()))
-            out_lines = [x for x in (proc.stdout or "").splitlines() if x.strip()]
-            err_lines = [x for x in (proc.stderr or "").splitlines() if x.strip()]
-            for line in out_lines:
-                logger.info(line)
-            for line in err_lines:
-                logger.warning(line)
-            if proc.returncode != 0:
-                raise RuntimeError("一键任务失败，请看日志")
-            sync_proc = subprocess.run(
-                [
-                    "robocopy",
-                    "output",
-                    DEFAULT_PUBLIC_OUTPUT_DIR,
-                    "/E",
-                    "/R:1",
-                    "/W:2",
-                    "/NFL",
-                    "/NDL",
-                    "/NP",
-                ],
-                capture_output=True,
-                text=True,
-                cwd=str(Path.cwd()),
-            )
-            for line in (sync_proc.stdout or "").splitlines():
-                if line.strip():
-                    logger.info(line)
-            for line in (sync_proc.stderr or "").splitlines():
-                if line.strip():
-                    logger.warning(line)
-            if sync_proc.returncode >= 8:
-                raise RuntimeError(f"output 同步到公共盘失败: robocopy exit={sync_proc.returncode}")
-            return {"excel": excel_path, "ppt": str(output_ppt_path)}
-
-        self._run_task("all", runner)
+        params = self._excel_params()
+        if params["output_path"] == Path(DEFAULT_OUTPUT_PATH):
+            params["output_path"] = None
+        weekly = WeeklyOutput(template=Path(self.ppt_edit.text().strip()),
+                              order_rules=Path(self.rule_for_ppt_edit.text().strip()),
+                              left=self.left_spin.value(), top=self.top_spin.value())
+        self._run_task("all", partial(build_report, **params, weekly=weekly))
 
     def _on_task_finished(self, meta: dict) -> None:
-        self._set_busy(False)
         task = meta.get("_task_name", "?")
         logger.info("任务完成: %s", task)
         self.last_task_val.setText(task)
@@ -604,6 +455,7 @@ class MainWindow(QMainWindow):
             )
             out = meta.get("output") or meta.get("output_actual")
             if out:
+                self._output_directory = Path(out).parent
                 self.output_edit.setText(str(out))
                 self.report_edit.setText(str(out))
                 self.last_excel_val.setText(str(out))
@@ -611,27 +463,27 @@ class MainWindow(QMainWindow):
             return
 
         if task == "ppt":
+            self._output_directory = Path(meta["ppt"]).parent
             self.last_ppt_val.setText(str(meta.get("ppt", "-")))
             self.last_excel_val.setText(str(meta.get("excel", self.last_excel_val.text())))
             QMessageBox.information(self, "完成", f"PPT 已更新\n\n文件: {meta.get('ppt')}")
             return
 
         if task == "all":
+            self._output_directory = Path(meta["public_dir"])
             if meta.get("excel"):
                 self.last_excel_val.setText(str(meta.get("excel")))
-                self.output_edit.setText(str(meta.get("excel")))
                 self.report_edit.setText(str(meta.get("excel")))
             if meta.get("ppt"):
                 self.last_ppt_val.setText(str(meta.get("ppt")))
             QMessageBox.information(
                 self,
                 "完成",
-                f"一键任务完成\n\nExcel: {meta.get('excel')}\nPPT: {meta.get('ppt')}",
+                f"{meta['periods']['prev_week']} 周报已同步\n\n公共盘: {meta['public_dir']}",
             )
             return
 
     def _on_task_failed(self, msg: str) -> None:
-        self._set_busy(False)
         logger.error(msg)
         self.last_time_val.setText(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         self.last_status_val.setText("失败")
@@ -641,8 +493,10 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "错误", msg)
 
     def on_open_output(self) -> None:
-        target = Path(self.output_edit.text()).parent.resolve()
-        target.mkdir(parents=True, exist_ok=True)
+        target = self._output_directory or Path(self.output_edit.text()).parent.resolve()
+        if not target.is_dir():
+            self._error(f"找不到输出目录: {target}")
+            return
         try:
             import os
             os.startfile(str(target))  # type: ignore[attr-defined]

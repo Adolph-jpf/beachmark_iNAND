@@ -78,10 +78,20 @@ def test_select_periods_real(real_data_path):
             "2026M04",
             "2026FQ3",
         ),
-        # 6/15 (5 月已结束) -> month 自动切到 M05; quarter 仍 FQ3 (FQ4 7/5 才结束)
+        # 5/18 (W46 已于 5/17 结束，下一周行还没导出) -> 报告周是 W46
+        (
+            datetime(2026, 5, 18, 12, 0),
+            "2026FW47",
+            "2026FW46",
+            "2026FW38",
+            "2026FW46",
+            "2026M04",
+            "2026FQ3",
+        ),
+        # 6/15 (已超过最后一周结束 7 天) -> 仍回退到数据里最新一周 W46
         (
             datetime(2026, 6, 15),
-            "2026FW46",  # 数据池只到 W46, fallback 到最新一周
+            "2026FW46",
             "2026FW45",
             "2026FW37",
             "2026FW45",
@@ -89,7 +99,7 @@ def test_select_periods_real(real_data_path):
             "2026FQ3",
         ),
     ],
-    ids=["may-7-W45", "may-13-W46", "jun-15-cross-month"],
+    ids=["may-7-W45", "may-13-W46", "may-18-next-week-not-exported", "jun-15-cross-month"],
 )
 def test_select_periods_auto_advance(
     synth_yield_text,
@@ -105,7 +115,8 @@ def test_select_periods_auto_advance(
 
     * 5/7 (W45 中) -> M04/FQ3, 窗口 W36..W44
     * 5/13 (W46 中) -> 自动滑动到 W37..W45
-    * 6/15 (跨月) -> month 自动 M05, 其他自动滑动
+    * 5/18 (W46 刚结束、下一周未导出) -> 报告周 W46, 窗口 W38..W46
+    * 6/15 (超过 7 天) -> month 自动 M05, 当前周回退到数据里最新一周
     """
     df = load_yield_data(synth_yield_text)
     sel = select_periods(df, today)

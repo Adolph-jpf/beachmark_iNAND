@@ -1,5 +1,7 @@
 # Spotfire 可调度导出 Analysis 构建指南
 
+历史参考，适用于另行配置 Spotfire 服务端导出。当前每周手动导出方式见 [项目说明](../../README.md)。
+
 适用场景：你可登录 Spotfire App，但无 Server 管理权限；需由管理员配置调度。
 
 ## 目标
